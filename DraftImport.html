@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    :root { --navy:#14213d; --green:#1f6b45; --gold:#c5a253; --ink:#1f2937; --muted:#667085;
+      --line:#d0d5dd; --pale:#f3f5f7; --blue:#eaf3ff; --warn:#fff2cc; --bad:#fce8e6; }
+    * { box-sizing:border-box; }
+    body { margin:0; padding:14px; color:var(--ink); font:13px Arial,sans-serif; background:#fff; }
+    h1 { margin:0 -14px 12px; padding:12px 14px; color:#fff; background:var(--navy); font-size:18px; }
+    .sub { margin:-12px -14px 14px; padding:7px 14px; color:#fff; background:var(--green); font-weight:700; }
+    label { display:block; margin:10px 0 4px; font-weight:700; }
+    select, input[type=text], input[type=number] { width:100%; padding:7px; border:1px solid var(--line); border-radius:4px; background:#fff; }
+    .drop { margin-top:12px; padding:18px 10px; border:2px dashed var(--gold); border-radius:7px; text-align:center; background:#fffbf2; cursor:pointer; }
+    .drop.drag { background:#fff2cc; }
+    .small { color:var(--muted); font-size:11px; line-height:1.4; }
+    button { border:0; border-radius:4px; padding:9px 12px; background:var(--green); color:#fff; font-weight:700; cursor:pointer; }
+    button.secondary { background:var(--navy); }
+    button:disabled { background:#98a2b3; cursor:not-allowed; }
+    .actions { display:flex; gap:8px; margin-top:12px; }
+    .status { margin-top:10px; padding:9px; border-radius:4px; background:var(--pale); white-space:pre-wrap; }
+    .status.error { background:var(--bad); color:#8b1e1e; }
+    .status.warn { background:var(--warn); }
+    .file { margin-top:8px; padding:8px; border:1px solid var(--line); border-radius:5px; }
+    .file-head { display:flex; justify-content:space-between; gap:8px; font-weight:700; }
+    .badge { border-radius:10px; padding:2px 7px; background:var(--pale); font-size:11px; }
+    .badge.Ready { background:#d9ead3; } .badge.Failed { background:var(--bad); } .badge.Deferred { background:var(--warn); }
+    .slot { margin-top:10px; padding:8px; border-left:4px solid var(--gold); background:var(--warn); }
+    .preview-wrap { margin-top:14px; overflow:auto; max-height:420px; border:1px solid var(--line); }
+    table { border-collapse:collapse; min-width:1040px; width:100%; }
+    th, td { border-bottom:1px solid var(--line); padding:5px; vertical-align:top; }
+    th { position:sticky; top:0; z-index:1; color:#fff; background:var(--navy); text-align:left; }
+    td input, td select { min-width:72px; padding:5px; }
+    td.player input { min-width:175px; }
+    td.warning { min-width:240px; font-size:11px; color:#8a4b08; }
+    .confidence { font-weight:700; }
+    .confidence.Ambiguous { color:#b42318; } .confidence.Unmatched { color:#8a4b08; }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <h1>Import Draft Data</h1>
+  <div class="sub">Automation and Review | Phase 2b v<?= version ?></div>
+
+  <label for="draft">Target Draft</label>
+  <select id="draft" disabled><option>Loading drafts…</option></select>
+
+  <label for="parser">Parser</label>
+  <select id="parser">
+    <option value="ESPN layout">ESPN layout</option>
+    <option value="Generic structured">Generic structured</option>
+  </select>
+
+  <div id="drop" class="drop" tabindex="0">
+    <strong>Drop files here</strong><br>
+    <span>or tap to choose files</span><br>
+    <span class="small"><strong>Upload the saved file here; do not open it first.</strong></span><br>
+    <span class="small">CSV, TSV, TXT, HTML, Excel, ODS, images and PDF are supported.<br>Excel/ODS use structured conversion; images/PDF use ESPN OCR.<br>Current limit: <?= fileLimitLabel ?> per file.</span>
+  </div>
+  <input id="picker" class="hidden" type="file" multiple accept=".csv,.tsv,.txt,.html,.htm,.xls,.xlsx,.ods,.png,.jpg,.jpeg,.gif,.bmp,.pdf">
+
+  <div id="files"></div>
+  <div id="slot" class="slot hidden"></div>
+  <div id="preview" class="preview-wrap hidden"></div>
+
+  <div class="actions">
+    <button id="import" disabled>Import Approved Picks</button>
+    <button id="clear" class="secondary" disabled>Clear Preview</button>
+  </div>
+  <div id="message" class="status">Loading Phase 2b…</div>
+
+  <script>
+    const state = { bootstrap:null, importId:'', files:[], records:[], slotChoice:'', processing:false };
+    const $ = id => document.getElementById(id);
+
+    function server(name, arg) {
+      return new Promise((resolve, reject) => google.script.run.withSuccessHandler(resolve).withFailureHandler(error => reject(new Error(error.message || error)))[name](arg));
+    }
+
+    function setMessage(text, kind) {
+      $('message').textContent = text;
+      $('message').className = `status${kind ? ` ${kind}` : ''}`;
+    }
+
+    async function start() {
+      try {
+        state.bootstrap = await server('getPhase2SidebarBootstrap');
+        const draft = $('draft');
+        draft.textContent = '';
+        state.bootstrap.drafts.forEach(item => {
+          const option = document.createElement('option'); option.value = item.tabName;
+          option.textContent = `${item.tabName} — ${item.draftName}${item.finished ? ' (Finished)' : ''}`;
+          if (item.tabName === state.bootstrap.activeDraft) option.selected = true;
+          draft.appendChild(option);
+        });
+        draft.disabled = !state.bootstrap.drafts.length;
+        setMessage(state.bootstrap.drafts.length ? 'Choose a draft, then add one or more files.' : 'No valid Draft N tab is available.', state.bootstrap.drafts.length ? '' : 'error');
+      } catch (error) { setMessage(error.message, 'error'); }
+    }
+
+    function selectedDraft() { return state.bootstrap && state.bootstrap.drafts.find(item => item.tabName === $('draft').value); }
+
+    function resetImport() {
+      if (state.processing) return false;
+      state.importId = ''; state.files = []; state.records = []; state.slotChoice = '';
+      renderFiles(); renderPreview(); renderSlot();
+      $('clear').disabled = true; $('import').disabled = true;
+      return true;
+    }
+
+    function setProcessing(active) {
+      state.processing = active;
+      $('draft').disabled = active || !state.bootstrap || !state.bootstrap.drafts.length;
+      $('parser').disabled = active;
+      $('picker').disabled = active;
+      $('drop').classList.toggle('disabled', active);
+      $('clear').disabled = active || !state.files.length;
+      if (active) $('import').disabled = true;
+    }
+
+    function readAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function addFiles(fileList) {
+      if (state.processing) return setMessage('Finish the current file queue before adding more files.', 'warn');
+      if (!selectedDraft()) return setMessage('Choose a target Draft first.', 'error');
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      setProcessing(true);
+      setMessage(`Reading, archiving, and converting ${files.length} file${files.length === 1 ? '' : 's'}…`, '');
+      try { for (const file of files) {
+        const item = {localId:`local-${Date.now()}-${Math.random()}`, name:file.name, size:file.size, mimeType:file.type, state:'Queued', message:'', result:null, selectedReport:''};
+        state.files.push(item); renderFiles();
+        if (file.size > state.bootstrap.fileLimitBytes) {
+          item.state = 'Failed'; item.message = `File exceeds ${state.bootstrap.fileLimitLabel}.`; renderFiles(); continue;
+        }
+        try {
+          item.state = 'Reading'; renderFiles();
+          const base64 = await readAsDataUrl(file);
+          const result = await server('readPhase2File', {name:file.name, size:file.size, mimeType:file.type,
+            encoding:'base64', base64, importId:state.importId, targetDraft:$('draft').value, parserMode:$('parser').value});
+          item.result = result; item.state = result.state; item.message = result.message || '';
+          if (!state.importId && result.importId) state.importId = result.importId;
+          if (result.ok && result.records && result.records.length) addRecordsForFile(item, result.records);
+        } catch (error) { item.state = 'Failed'; item.message = error.message; }
+        renderFiles(); renderPreview(); renderSlot();
+      }} finally {
+        setProcessing(false);
+        validateClient();
+      }
+    }
+
+    function addRecordsForFile(fileItem, records) {
+      state.records = state.records.filter(record => record._localFileId !== fileItem.localId);
+      records.forEach(record => state.records.push(Object.assign({}, record, {_localFileId:fileItem.localId, include:true})));
+    }
+
+    function selectReport(localId, reportId) {
+      const item = state.files.find(file => file.localId === localId);
+      if (!item || !item.result) return;
+      const report = (item.result.reports || []).find(candidate => candidate.id === reportId);
+      item.selectedReport = report ? report.label : '';
+      addRecordsForFile(item, report ? report.records : []);
+      renderPreview(); renderSlot(); validateClient();
+    }
+
+    function renderFiles() {
+      const host = $('files'); host.textContent = '';
+      state.files.forEach(item => {
+        const box = document.createElement('div'); box.className = 'file';
+        const head = document.createElement('div'); head.className = 'file-head';
+        const name = document.createElement('span'); name.textContent = item.name;
+        const badge = document.createElement('span'); badge.className = `badge ${item.state}`; badge.textContent = item.state;
+        head.append(name, badge); box.appendChild(head);
+        if (item.message) { const msg=document.createElement('div'); msg.className='small'; msg.textContent=item.message; box.appendChild(msg); }
+        if (item.result && item.result.reports && item.result.reports.length > 1) {
+          const label=document.createElement('label'); label.textContent='Draft Report'; box.appendChild(label);
+          const select=document.createElement('select');
+          const empty=document.createElement('option'); empty.value=''; empty.textContent='Choose one report…'; select.appendChild(empty);
+          item.result.reports.forEach(report => { const option=document.createElement('option'); option.value=report.id; option.textContent=report.label; select.appendChild(option); });
+          select.value=(item.result.reports.find(report=>report.label===item.selectedReport)||{}).id||'';
+          select.addEventListener('change', event => selectReport(item.localId, event.target.value)); box.appendChild(select);
+        }
+        host.appendChild(box);
+      });
+    }
+
+    function renderPreview() {
+      const host=$('preview'); host.textContent='';
+      if (!state.records.length) { host.classList.add('hidden'); return; }
+      host.classList.remove('hidden');
+      const table=document.createElement('table');
+      const headers=['Use','Round','Overall','Player','Pos','NFL Team','Confidence','Suggestion','Warning','Source'];
+      const tr=document.createElement('tr'); headers.forEach(text=>{const th=document.createElement('th');th.textContent=text;tr.appendChild(th);});
+      const thead=document.createElement('thead');thead.appendChild(tr);table.appendChild(thead);
+      const body=document.createElement('tbody');
+      state.records.forEach((record,index)=>{
+        const row=document.createElement('tr');
+        row.appendChild(checkCell(record,index));
+        row.appendChild(inputCell(record,index,'round','number'));
+        row.appendChild(inputCell(record,index,'overallPick','number'));
+        const player=inputCell(record,index,'player','text'); player.className='player'; row.appendChild(player);
+        row.appendChild(inputCell(record,index,'position','text'));
+        row.appendChild(inputCell(record,index,'team','text'));
+        const confidence=document.createElement('td'); confidence.className=`confidence ${record.confidence}`; confidence.textContent=record.confidence||''; row.appendChild(confidence);
+        row.appendChild(suggestionCell(record,index));
+        const warning=document.createElement('td'); warning.className='warning'; warning.textContent=(record.warnings||[]).join(' '); row.appendChild(warning);
+        const source=document.createElement('td'); source.textContent=record.sourceFileName||''; row.appendChild(source);
+        body.appendChild(row);
+      });
+      table.appendChild(body);host.appendChild(table);
+    }
+
+    function checkCell(record,index){const td=document.createElement('td'),input=document.createElement('input');input.type='checkbox';input.checked=record.include!==false;input.addEventListener('change',e=>{state.records[index].include=e.target.checked;validateClient();});td.appendChild(input);return td;}
+    function inputCell(record,index,field,type){const td=document.createElement('td'),input=document.createElement('input');input.type=type;input.value=record[field]??'';if(type==='number'){input.min='1';input.step='1';}input.addEventListener('change',e=>{state.records[index][field]=type==='number'?(e.target.value?Number(e.target.value):''):e.target.value;validateClient();renderSlot();});td.appendChild(input);return td;}
+    function suggestionCell(record,index){const td=document.createElement('td');if(record.suggestions&&record.suggestions.length){const select=document.createElement('select'),blank=document.createElement('option');blank.value='';blank.textContent='Choose…';select.appendChild(blank);record.suggestions.forEach(name=>{const option=document.createElement('option');option.value=name;option.textContent=name;select.appendChild(option);});select.addEventListener('change',e=>{if(!e.target.value)return;state.records[index].player=e.target.value;state.records[index].confidence='Review';state.records[index].warnings=[...(state.records[index].warnings||[]),'User selected a suggested player; server will verify.'];renderPreview();validateClient();});td.appendChild(select);}return td;}
+
+    function slotState() {
+      const draft=selectedDraft(); if(!draft)return {existing:'',proposed:'',conflict:false};
+      const first=state.records.find(record=>record.include!==false&&Number(record.round)===1&&Number(record.overallPick)>0);
+      const proposed=first?Number(first.overallPick):''; const existing=draft.slot||'';
+      return {existing,proposed,conflict:Boolean(existing&&proposed&&Number(existing)!==Number(proposed))};
+    }
+
+    function renderSlot(){const host=$('slot'),slot=slotState();host.textContent='';host.classList.add('hidden');if(!slot.proposed)return;host.classList.remove('hidden');if(slot.conflict){const text=document.createElement('div');text.textContent=`Existing Draft Slot ${slot.existing} conflicts with imported Round 1 pick ${slot.proposed}. Choose which governs:`;host.appendChild(text);const select=document.createElement('select');select.innerHTML='<option value="">Choose…</option><option value="existing">Keep existing slot</option><option value="imported">Use imported slot</option>';select.value=state.slotChoice;select.addEventListener('change',e=>{state.slotChoice=e.target.value;validateClient();});host.appendChild(select);}else if(!slot.existing){host.textContent=`Draft Slot ${slot.proposed} will be written from the Round 1 Overall Pick after approval.`;}else{host.textContent=`Draft Slot ${slot.existing} agrees with the imported Round 1 pick.`;}}
+
+    function validateClient(){const included=state.records.filter(record=>record.include!==false),errors=[];const rounds=new Map(),players=new Map();included.forEach((record,index)=>{if(!Number.isInteger(Number(record.round))||Number(record.round)<1||Number(record.round)>state.bootstrap.numRounds)errors.push(`Row ${index+1}: invalid Round.`);if(!String(record.player||'').trim())errors.push(`Row ${index+1}: Player required.`);if(record.confidence==='Ambiguous')errors.push(`Row ${index+1}: resolve Ambiguous player.`);const round=String(record.round||'');if(rounds.has(round))errors.push(`Duplicate Round ${round}.`);else rounds.set(round,true);const player=String(record.player||'').trim().toLowerCase();if(players.has(player))errors.push(`Duplicate player ${record.player}.`);else players.set(player,true);});const draft=selectedDraft();if(draft){const occupied=new Map((draft.occupiedRounds||[]).map(item=>[Number(item.round),item]));included.forEach(record=>{const hit=occupied.get(Number(record.round));if(hit)errors.push(`Round ${record.round} is occupied${hit.importId?` by ${hit.importId}${hit.timestamp?` (${hit.timestamp})`:''}`:''}.`);});}const slot=slotState();if(slot.conflict&&!state.slotChoice)errors.push('Resolve the Draft Slot conflict.');const active=state.files.some(file=>file.state==='Reading'||file.state==='Queued'),failed=state.files.some(file=>file.state==='Failed');$('import').disabled=!included.length||errors.length>0||active;if(errors.length)setMessage(errors.join('\n'),'warn');else if(included.length)setMessage(`${included.length} pick(s) are ready for final server validation.${failed?' One or more other files failed; review their messages above.':''}`,failed?'warn':'');else if(failed)setMessage('The file could not be prepared. Review its error message above, then clear the preview and try again.','error');else if(state.files.length&&!active)setMessage('No importable picks were found. Review the file message above.','warn');}
+
+    async function commit(){const draft=selectedDraft();if(!draft)return;let confirmFinished=false;if(draft.finished){confirmFinished=window.confirm(`${draft.tabName} is marked Draft Finished. Import into this closed draft?`);if(!confirmFinished)return;}$('import').disabled=true;setMessage('Validating and writing approved picks…','');try{const files=state.files.filter(item=>item.result).map(item=>({fileId:item.result.fileId,archiveId:item.result.archiveId,name:item.name,selectedDraftReport:item.selectedReport}));const result=await server('commitPhase2Import',{importId:state.importId,targetDraft:draft.tabName,records:state.records,files,slotChoice:state.slotChoice,confirmFinished});if(result.requiresFinishedConfirmation)return setMessage(result.message,'warn');setMessage(result.message,result.refreshFailed?'warn':'');if(result.ok&&!result.refreshFailed){state.bootstrap=await server('getPhase2SidebarBootstrap');resetImport();}}catch(error){setMessage(error.message,'error');}finally{validateClient();}}
+
+    $('drop').addEventListener('click',()=>$('picker').click());
+    $('drop').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('picker').click();}});
+    $('drop').addEventListener('dragover',e=>{e.preventDefault();$('drop').classList.add('drag');});
+    $('drop').addEventListener('dragleave',()=>$('drop').classList.remove('drag'));
+    $('drop').addEventListener('drop',e=>{e.preventDefault();$('drop').classList.remove('drag');addFiles(e.dataTransfer.files);});
+    $('picker').addEventListener('change',e=>{addFiles(e.target.files);e.target.value='';});
+    $('draft').addEventListener('change',()=>{resetImport();setMessage('Target changed. Add files for the selected draft.','');});
+    $('parser').addEventListener('change',()=>{resetImport();setMessage('Parser changed. Add files again.','');});
+    $('clear').addEventListener('click',()=>{if(resetImport())setMessage('Preview cleared.','');});
+    $('import').addEventListener('click',commit);
+    start();
+  </script>
+</body>
+</html>

@@ -1,7 +1,8 @@
 /**
  * Fantasy Football Draft Analyzer — Phase 1
  * Project label: Automation and Review
- * Version: 3.0.2 — Phase 1 closeout, values-only
+ * Grading version: 3.0.2 — Phase 1 display closeout, values-only
+ * Optional integration-hook version: Phase 2a v2a.0.2
  *
  * AUTHORITATIVE PHASE 1 IMPLEMENTATION. All earlier spreadsheets and code versions are obsolete.
  *
@@ -30,6 +31,7 @@
 
 const PHASE1 = Object.freeze({
   VERSION: '3.0.2',
+  PHASE2_HOOK_VERSION: '2a.0.2',
   WORKBOOK_NAME: 'Fantasy Football Draft Analyzer',
   PROJECT_LABEL: 'Automation and Review',
   TIME_ZONE: 'America/Chicago',
@@ -67,7 +69,7 @@ const PHASE1 = Object.freeze({
 });
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('Fantasy Analyzer')
+  const menu = SpreadsheetApp.getUi().createMenu('Fantasy Analyzer')
     .addItem('Initial Setup — blank workbook only', 'setupPhase1Workbook')
     .addSeparator()
     .addItem('Create Next Draft', 'createNextDraft')
@@ -75,8 +77,9 @@ function onOpen() {
     .addItem('Validate Phase 1 Build', 'validatePhase1Workbook')
     .addSeparator()
     .addItem('Show Support Tabs', 'showPhase1SupportTabs')
-    .addItem('Hide Support Tabs After Testing', 'hidePhase1SupportTabs')
-    .addToUi();
+    .addItem('Hide Support Tabs After Testing', 'hidePhase1SupportTabs');
+  if (typeof addPhase2MenuItems_ === 'function') addPhase2MenuItems_(menu);
+  menu.addToUi();
 }
 
 function setupPhase1Workbook() {
@@ -132,7 +135,7 @@ function describeWorkbook_(ss) {
  * Blank means: no sheet has any content, no sheet uses an analyzer or draft name, and no named ranges exist.
  */
 function assessWorkbookBlankness_(description) {
-  const managed = new Set(['Master Comparison', 'Settings', 'Draft Template', ...PHASE1.SUPPORT_SHEETS]);
+  const managed = new Set(['Master Comparison', 'Settings', 'Draft Template', 'Import Log', ...PHASE1.SUPPORT_SHEETS]);
   const reasons = [];
   description.sheets.forEach(sheet => {
     if (sheet.lastRow > 0 || sheet.lastColumn > 0) reasons.push(`Sheet "${sheet.name}" contains data.`);
@@ -1136,6 +1139,7 @@ function validatePhase1Workbook_(ss) {
 function showPhase1SupportTabs() {
   const ss = SpreadsheetApp.getActive();
   PHASE1.SUPPORT_SHEETS.forEach(name => requireSheet_(ss, name).showSheet());
+  if (typeof showPhase2SupportTabs_ === 'function') showPhase2SupportTabs_(ss);
 }
 
 function hidePhase1SupportTabs() {
@@ -1146,6 +1150,7 @@ function hidePhase1SupportTabs() {
     return;
   }
   PHASE1.SUPPORT_SHEETS.forEach(name => requireSheet_(ss, name).hideSheet());
+  if (typeof hidePhase2SupportTabs_ === 'function') hidePhase2SupportTabs_(ss);
 }
 
 function orderManagedSheets_(ss) {
@@ -1156,6 +1161,7 @@ function orderManagedSheets_(ss) {
       const sheet = ss.getSheetByName(name);
       if (sheet) { ss.setActiveSheet(sheet); ss.moveActiveSheet(index + 1); }
     });
+  if (typeof orderPhase2SupportSheets_ === 'function') orderPhase2SupportSheets_(ss);
   const temporary = ss.getSheets().find(sheet => sheet.getName().startsWith('_PHASE1_BUILD_'));
   if (temporary && ss.getSheets().length > 1) ss.deleteSheet(temporary);
   ss.setActiveSheet(requireSheet_(ss, 'Master Comparison'));

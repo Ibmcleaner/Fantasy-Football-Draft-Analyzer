@@ -1,0 +1,75 @@
+--- a/Phase2_Parser.gs
++++ b/Phase2_Parser.gs
+@@ -1,14 +1,14 @@
+ /**
+  * Fantasy Football Draft Analyzer — Phase 2b pure parser and normalization layer.
+  * Project label: Automation and Review
+- * Version: 2b.0.3 OCR column-order correction candidate
++ * Version: 2b.0.4 preview slot-validation correction candidate
+  *
+  * This file contains no Spreadsheet, Drive, or UI calls. All functions are kept pure so the
+  * Node regression suite can test the same code that Apps Script runs.
+  */
+ 
+ const PHASE2A = Object.freeze({
+-  VERSION: '2b.0.3',
++  VERSION: '2b.0.4',
+   LOG_SHEET: 'Import Log',
+   ARCHIVE_FOLDER: 'Fantasy Football Draft Analyzer — Private Import Archive',
+   ARCHIVE_PROPERTY: 'PHASE2A_ARCHIVE_FOLDER_ID',
+@@ -445,7 +445,9 @@
+     return {governingSlot: existing || '', proposedSlot: proposed, conflict: true, warning: `Round 1 Overall Pick ${proposed} is not a valid draft slot.`};
+   }
+   if (existing && existing !== proposed) {
+-    return {governingSlot: existing, proposedSlot: proposed, conflict: true, warning: `Draft Slot ${existing} conflicts with imported Round 1 Overall Pick ${proposed}.`};
++    // Preview snake-order validation describes the uploaded draft, so use the slot inferred
++    // from its Round 1 pick. The explicit existing/imported choice still governs at commit.
++    return {governingSlot: proposed, proposedSlot: proposed, conflict: true, warning: `Draft Slot ${existing} conflicts with imported Round 1 Overall Pick ${proposed}.`};
+   }
+   return {governingSlot: existing || proposed, proposedSlot: existing ? '' : proposed, conflict: false,
+     warning: existing ? '' : `Draft Slot ${proposed} will be written from Round 1 Overall Pick after approval.`};
+--- a/Phase2_Adapters.gs
++++ b/Phase2_Adapters.gs
+@@ -1,4 +1,4 @@
+-/** Fantasy Football Draft Analyzer — Phase 2b v2b.0.3 file adapters. */
++/** Fantasy Football Draft Analyzer — Phase 2b v2b.0.4 file adapters. */
+ 
+ function parsePhase2Content_(route, content, parserMode, context) {
+   if (!route || !route.ok) throw new Error(route && route.message ? route.message : 'File route is invalid.');
+--- a/Phase2_Draft_Import.gs
++++ b/Phase2_Draft_Import.gs
+@@ -1,6 +1,6 @@
+ /**
+  * Fantasy Football Draft Analyzer — Phase 2b import controller.
+- * Version: 2b.0.3 OCR column-order correction candidate. Phase 1 grading remains v3.0.2.
++ * Version: 2b.0.4 preview slot-validation correction candidate. Phase 1 grading remains v3.0.2.
+  */
+ 
+ const PHASE2_LOG_HEADERS = Object.freeze([
+--- a/phase2_tests.js
++++ b/phase2_tests.js
+@@ -203,7 +203,14 @@
+ const warned=X.reconcileProposedPicksPhase2_([base],[],{slot:3,numTeams:8})[0];
+ check(warned.warnings.some(w=>/not slot 3/.test(w)),'inconsistent overall pick receives snake warning');
+ equal(X.deriveDraftSlotPhase2_([{round:1,overallPick:3}],'',8).governingSlot,3,'blank draft slot derives from Round 1');
+-check(X.deriveDraftSlotPhase2_([{round:1,overallPick:3}],5,8).conflict,'existing/imported slot disagreement is a conflict');
++const slotConflict=X.deriveDraftSlotPhase2_([{round:1,overallPick:3}],5,8);
++check(slotConflict.conflict,'existing/imported slot disagreement is a conflict');
++equal(slotConflict.governingSlot,3,'conflicting preview validates snake order against imported slot');
++const conflictPreview=X.reconcileProposedPicksPhase2_([
++  {round:1,overallPick:3,player:'Player One',position:'WR',team:'BUF',confidence:'',warnings:[]},
++  {round:2,overallPick:14,player:'Player Two',position:'RB',team:'DAL',confidence:'',warnings:[]}
++],[],{slot:slotConflict.governingSlot,numTeams:8});
++check(conflictPreview.every(record=>!record.warnings.some(w=>/not slot/.test(w))),'correct imported snake sequence has no stale existing-slot warning');
+ check(X.validatePreviewPhase2_([{round:1,player:'A',confidence:'Confirmed'},{round:1,player:'B',confidence:'Confirmed'}],14).errors.some(e=>/duplicates/.test(e)),'duplicate round blocks commit');
+ check(X.validatePreviewPhase2_([{round:1,player:'A',confidence:'Ambiguous'}],14).errors.some(e=>/Ambiguous/.test(e)),'unresolved Ambiguous player blocks commit');
+ check(X.validatePreviewPhase2_([{round:15,player:'A',confidence:'Confirmed'}],14).errors.some(e=>/1 through 14/.test(e)),'round beyond league limit blocks commit');
+@@ -214,7 +221,7 @@
+ vm.runInContext(sources['Fantasy_Football_Draft_Analyzer_Phase1.gs']+'\n'+sources['Phase2_Parser.gs']+'\n'+sources['Phase2_Adapters.gs']+'\n'+sources['Phase2_Draft_Import.gs']+`
+ this.Y={PHASE1,PHASE2A,PHASE2_LOG_HEADERS,authorizePhase2Sources_,phase2OccupiedConflicts_,phase2NoteWithoutImportIds_,snapshotPhase2Draft_,restorePhase2DraftSnapshot_,writeApprovedPhase2Records_};`,controllerContext);
+ const Y=controllerContext.Y;
+-equal([Y.PHASE1.VERSION,Y.PHASE1.PHASE2_HOOK_VERSION,Y.PHASE2A.VERSION],['3.0.2','2a.0.2','2b.0.3'],'grading and integration versions are independently stamped');
++equal([Y.PHASE1.VERSION,Y.PHASE1.PHASE2_HOOK_VERSION,Y.PHASE2A.VERSION],['3.0.2','2a.0.2','2b.0.4'],'grading and integration versions are independently stamped');
+ equal(Y.PHASE2_LOG_HEADERS.length,21,'Import Log has the frozen 21-column schema');
+ const logRows=[
+  ['File Attempt','imp-1','2026-09-05','D2','Draft 2','','ESPN layout','Report 1','HTML','HTML/Text','draft.html','drive-1','','','','','','','','Parsed',''],
